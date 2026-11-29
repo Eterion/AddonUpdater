@@ -16,11 +16,26 @@ function Get-SourceDiscovery([string]$Folder) {
         if($m['X-Wago-ID'] -match '^[a-z\d_-]+$'){$providers.Add('Wago project '+$m['X-Wago-ID'])}
     }
     foreach($file in $files | Where-Object{$_.Name -match '^readme(?:\.[a-z]+)?$' -and $_.Length -le 256KB}){foreach($url in [regex]::Matches([IO.File]::ReadAllText($file.FullName),'https://github\.com/[a-z\d_.-]+/[a-z\d_.-]+','IgnoreCase')){$r=Get-GithubRepo $url.Value;if($r){$docs.Add($r)}}}
-    $repos=@($explicit | Select-Object -Unique);$origin='TOC metadata';if(-not $repos.Count){$repos=@($docs | Select-Object -Unique);$origin='README'}
-    return @{repos=@($repos);automatic=(@($explicit | Select-Object -Unique).Count -eq 1);origin=$origin;providers=@($providers | Select-Object -Unique)}
+    $repos=@($explicit | Select-Object -Unique)
+    $origin='TOC metadata'
+    $automatic=$repos.Count -eq 1
+    if(-not $repos.Count){$repos=@($docs | Select-Object -Unique);$origin='README'}
+    if(-not $repos.Count){
+        $changelogRepos=New-Object 'System.Collections.Generic.List[string]'
+        foreach($file in $files | Where-Object {$_.Name -match '^(changelog|changes)(?:\.[a-z]+)?$' -and $_.Length -le 256KB}){
+            foreach($url in [regex]::Matches([IO.File]::ReadAllText($file.FullName),'https://github\.com/[a-z\d_.-]+/[a-z\d_.-]+','IgnoreCase')){
+                $repo=Get-GithubRepo $url.Value
+                if($repo){$changelogRepos.Add($repo)}
+            }
+        }
+        $repos=@($changelogRepos | Select-Object -Unique)
+        $origin='Changelog'
+        $automatic=$repos.Count -eq 1 -and ($repos[0] -split '/')[-1] -eq $Folder
+    }
+    return @{repos=@($repos);automatic=$automatic;origin=$origin;providers=@($providers | Select-Object -Unique)}
 }
 function Set-SourceChoice([string]$Folder,[string]$Repo) {
-    $d=Get-SourceDiscovery $Folder;if($d.repos -notcontains $Repo){throw 'Choose a repository found in the addon metadata or top-level README.'}
+    $d=Get-SourceDiscovery $Folder;if($d.repos -notcontains $Repo){throw 'Choose a repository found in the addon metadata or top-level documentation.'}
     $key=$script:Root.ToLowerInvariant();if(-not $script:Sources[$key]){$script:Sources[$key]=@{}};$script:Sources[$key][$Folder]=$Repo
     Save-JsonFile (Join-Path $script:HomeFolder 'sources.local.json') $script:Sources
 }
@@ -53,12 +68,28 @@ function Get-GithubPlan([string]$Folder,[string]$Repo,[string]$Origin) {
     if(-not(Test-Compatible $local)){$p.status='Installed addon does not declare Forever compatibility';return $p}
     $releases=@(Get-RemoteJson "https://api.github.com/repos/$Repo/releases?per_page=30") | Where-Object{-not $_.draft -and -not $_.prerelease} | Select-Object -First 12
     foreach($r in $releases){$packages=@();$manifest=$r.assets | Where-Object{$_.name -match '^\.?release\.json$'} | Select-Object -First 1
-        if($manifest){$index=Get-RemoteJson $manifest.browser_download_url;foreach($entry in $index.releases){if($entry.nolib -or -not @($entry.metadata | Where-Object{[int]$_.interface -eq $script:Interface}).Count){continue};$a=$r.assets | Where-Object{$_.name -eq $entry.filename -and $_.name -match '\.zip$' -and $_.name -notmatch 'nolib'} | Select-Object -First 1;if($a){$packages+=@{asset=$a;version=$entry.version}}}}
-        else{$zips=@($r.assets | Where-Object{$_.name -match '\.zip$' -and $_.name -notmatch 'nolib'});if($zips.Count -ne 1){continue};$tag=[Uri]::EscapeDataString($r.tag_name)
-            foreach($file in @("$Folder.toc","$Folder/$Folder.toc","${Folder}_Camelot.toc","$Folder/${Folder}_Camelot.toc")){
+        if($manifest){
+            $index=Get-RemoteJson $manifest.browser_download_url
+            foreach($entry in $index.releases){
+                if($entry.nolib -or -not @($entry.metadata | Where-Object{[int]$_.interface -eq $script:Interface}).Count){continue}
+                $asset=$r.assets | Where-Object{$_.name -eq $entry.filename -and $_.name -match '\.zip$' -and $_.name -notmatch 'nolib'} | Select-Object -First 1
+                $version=$entry.version
+                if(-not $version -and $r.tag_name -match '(?:^|[/_-])(v?\d+(?:\.\d+){1,3}(?:[ -]?[a-z])?)$'){$version=$Matches[1] -replace '^v',''}
+                if($asset -and $version){$packages+=@{asset=$asset;version=$version}}
+            }
+        }
+        else{$zips=@($r.assets | Where-Object{$_.name -match '\.zip$' -and $_.name -notmatch 'nolib'})
+            $foreverZips=@($zips | Where-Object {$_.name -match '(?:^|[._-])Forever(?:[._-]|$)'})
+            if($foreverZips.Count){$zips=$foreverZips}
+            if($zips.Count -ne 1){continue};$tag=[Uri]::EscapeDataString($r.tag_name)
+            foreach($file in @("${Folder}_Forever.toc","$Folder/${Folder}_Forever.toc","$Folder.toc","$Folder/$Folder.toc","${Folder}_Camelot.toc","$Folder/${Folder}_Camelot.toc")){
                 try{$m=Get-TocMetadata (Get-RemoteText "https://raw.githubusercontent.com/$Repo/$tag/$file")}catch{if($_.Exception.Message -match 'HTTP 404\b'){continue};throw};if(-not(Test-Compatible $m)){continue}
                 $v=$m.Version;if(-not $v -or $v.Contains('@')){if($r.tag_name -match '(?:^|[/_-])(v?\d+(?:\.\d+){1,3}(?:[ -]?[a-z])?)$'){$v=$Matches[1]}else{$v=$null}};if($v){$packages+=@{asset=$zips[0];version=$v}};break
             }
+        }
+        if($packages.Count -gt 1){
+            $foreverPackages=@($packages | Where-Object {$_.asset.name -match '(?:^|[._-])Forever(?:[._-]|$)'})
+            if($foreverPackages.Count){$packages=$foreverPackages}
         }
         if($packages.Count -gt 1){$p.status='Multiple Forever packages; manual review required';return $p};if(-not $packages.Count){continue}
         $a=$packages[0].asset;$url=[Uri]$a.browser_download_url;if($url.Scheme -ne 'https' -or $url.Host -ne 'github.com' -or -not $url.AbsolutePath.StartsWith("/$Repo/releases/download/",[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected release download address.'}

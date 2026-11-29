@@ -102,6 +102,18 @@ try{
         Write-File (Join-Path $example 'Example.toc') "## Interface: 16001`n## Version: 1.0`n";$d=Get-SourceDiscovery 'Example';Assert (-not $d.automatic);Equal $d.repos.Count 2;Assert ($d.repos -notcontains 'library/ignored');Throws {Set-SourceChoice 'Example' 'attacker/not-discovered'};Set-SourceChoice 'Example' 'author/example'
         $saved=Read-JsonFile (Join-Path $temp 'AppState\sources.local.json');Equal $saved[$addons.ToLowerInvariant()].Example 'author/example'
     }
+    Test 'changelog discovery resolves matching repos and requires a choice for ambiguous links' {
+        $folder=Join-Path $addons 'Database'
+        Write-File (Join-Path $folder 'Database_Forever.toc') "## Interface: 16001`n## Version: 1.0`n"
+        $changelog=Join-Path $folder 'CHANGELOG.md'
+        Write-File $changelog 'Fix [commit](https://github.com/author/Database/commit/abc) by [author](https://github.com/author).'
+        $discovery=Get-SourceDiscovery 'Database';Assert $discovery.automatic;Equal $discovery.repos[0] 'author/Database';Equal $discovery.origin 'Changelog'
+        Write-File $changelog 'See https://github.com/author/Unrelated/commit/abc'
+        Assert (-not(Get-SourceDiscovery 'Database').automatic)
+        Write-File $changelog 'See https://github.com/author/Database/commit/abc and https://github.com/other/Database/commit/def'
+        Assert (-not(Get-SourceDiscovery 'Database').automatic)
+        Remove-WorkDirectory $folder $addons
+    }
     Initialize-SignatureVerifier
     $private=[Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters]::new((New-Object byte[] 32),0)
     $public=[Convert]::ToBase64String([Org.BouncyCastle.X509.SubjectPublicKeyInfoFactory]::CreateSubjectPublicKeyInfo($private.GeneratePublicKey()).GetEncoded())
@@ -139,6 +151,44 @@ try{
     Test 'retail-only and ambiguous packages do not produce update offers' {
         & $core {$script:FixtureIndex.releases[0].metadata[0].interface=120001};Assert (-not(Get-GithubPlan 'Example' 'author/example' 'TOC').update)
         & $core {$script:FixtureIndex.releases[0].metadata[0].interface=16001;$script:FixtureIndex.releases+=@($script:FixtureIndex.releases[0])};$p=Get-GithubPlan 'Example' 'author/example' 'TOC';Assert (-not $p.update);Assert ($p.status -match 'Multiple');& $core {$script:FixtureIndex.releases=@($script:FixtureIndex.releases[0])}
+    }
+    Test 'generic release selection prefers a verified Forever package over a combined package' {
+        & $core {
+            $previousRelease=$script:FixtureRelease;$previousIndex=$script:FixtureIndex
+            try{
+                $script:FixtureRelease=@{tag_name='v1.2';assets=@(
+                    @{name='Example-1.2-all.zip';browser_download_url='https://github.com/author/example/releases/download/v1.2/all.zip'},
+                    @{name='Example-1.2-Forever.zip';browser_download_url='https://github.com/author/example/releases/download/v1.2/forever.zip'},
+                    @{name='release.json';browser_download_url='https://fixture.invalid/release.json'}
+                )}
+                $script:FixtureIndex=@{releases=@(
+                    @{filename='Example-1.2-all.zip';version='1.2';metadata=@(@{interface=16001})},
+                    @{filename='Example-1.2-Forever.zip';metadata=@(@{interface=16001})}
+                )}
+                $plan=Get-GithubPlan 'Example' 'author/example' 'TOC'
+                if(-not $plan.update -or $plan.url -notlike '*/forever.zip' -or $plan.latest -ne '1.2'){throw 'Incorrect package selection or release tag version.'}
+                $script:FixtureIndex.releases[1].metadata[0].interface=120001
+                $plan=Get-GithubPlan 'Example' 'author/example' 'TOC'
+                if($plan.url -notlike '*/all.zip'){throw 'Incompatible Forever package was selected.'}
+            }finally{$script:FixtureRelease=$previousRelease;$script:FixtureIndex=$previousIndex}
+        }
+    }
+    Test 'generic release checks recognize the Forever TOC suffix' {
+        & $core {
+            $previousRelease=$script:FixtureRelease
+            try{
+                $script:FixtureRelease=@{tag_name='v1.2';assets=@(
+                    @{name='Example-1.2-Forever.zip';browser_download_url='https://github.com/author/example/releases/download/v1.2/forever.zip'},
+                    @{name='Example-1.2-Vanilla.zip';browser_download_url='https://github.com/author/example/releases/download/v1.2/vanilla.zip'}
+                )}
+                function Get-RemoteText([string]$Url){
+                    if($Url -notlike '*/Example_Forever.toc'){throw 'Unexpected TOC request.'}
+                    return "## Interface: 16001`n## Version: 1.2`n"
+                }
+                $plan=Get-GithubPlan 'Example' 'author/example' 'TOC'
+                if(-not $plan.update -or $plan.url -notlike '*/forever.zip'){throw 'Forever TOC was not recognized.'}
+            }finally{$script:FixtureRelease=$previousRelease}
+        }
     }
     Test 'generic discovery produces an update plan using the saved source' {$plans=@(Get-AddonPlans);Equal $plans.Count 1;Equal $plans[0].source 'author/example';Assert $plans[0].update}
     Test 'selected updates install with WoW running and retain a recoverable backup' {

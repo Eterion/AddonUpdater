@@ -74,7 +74,7 @@ try {
                         'Recheck'{continue Addons}
                         'Source'{
                             $p=$plans[$selection.cursor]
-                            if(-not $p.choices.Count){Write-Host "`nNo GitHub repository found in this addon's metadata or top-level README." -ForegroundColor Yellow;[void](Read-Host 'Press Enter to return');continue Menu}
+                            if(-not $p.choices.Count){Write-Host "`nNo GitHub repository found in this addon's metadata or top-level documentation." -ForegroundColor Yellow;[void](Read-Host 'Press Enter to return');continue Menu}
                             $source=Select-TerminalOption "Choose the repository for $($p.name)" @($p.choices);if($source -lt 0){continue Menu}
                             try{foreach($folder in $p.folders){Set-SourceChoice $folder $p.choices[$source]}}catch{Write-Host $_.Exception.Message -ForegroundColor Red;[void](Read-Host 'Press Enter to return');continue Menu};continue Addons
                         }

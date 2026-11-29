@@ -66,7 +66,7 @@ Updater program backups are stored in `.self-update\backups` beside the scripts.
 
 ## Technical details
 
-- Addon sources come from compatible TOC metadata or top-level README links. Ambiguous sources require a choice. CurseForge, WoWInterface and Wago IDs alone don't enable automatic downloads.
+- Addon sources come from compatible TOC metadata or top-level README and changelog links. A single changelog repository matching the addon folder is detected automatically. Ambiguous sources require a choice. CurseForge, WoWInterface and Wago IDs alone don't enable automatic downloads.
 - Generic GitHub updates require a stable packaged ZIP and verifiable interface compatibility. Spoken uses release ZIPs and checksums; its audio uses signed manifests and file hashes. Dialogue UI uses compatible versioned tags.
 - Archive paths, checksums, addon versions, dependencies and bundle membership are checked before replacement. Unverifiable packages are withheld; older versions don't replace newer ones.
 - Self-updates use stable releases from `Eterion/AddonUpdater`, with GitHub's SHA-256 digest and a package file manifest. Verification trusts the GitHub repository and HTTPS.
